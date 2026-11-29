@@ -6,7 +6,32 @@ const CONTRACT =
   import.meta.env.VITE_CONTRACT_ADDRESS ||
   "0xB53BD557B2C35151301D3F0423c9E7FDBD311Ef0";
 const reader = createClient({ chain: studionet });
-const LEVELS = [1n, 4n, 16n, 64n];
+
+const STRATEGIES = [
+  { name: "A", est: (c) => c.estimateTransactionFees() },
+  {
+    name: "B",
+    est: (c) =>
+      c.estimateTransactionFees({
+        leaderTimeunitsAllocation: 100n,
+        validatorTimeunitsAllocation: 200n,
+        totalMessageFees: 0n,
+        rotations: [1n],
+      }),
+  },
+  {
+    name: "C",
+    est: (c) =>
+      c.estimateTransactionFees({
+        leaderTimeunitsAllocation: 100n,
+        validatorTimeunitsAllocation: 200n,
+        executionBudgetPerRound: 1000000n,
+        totalMessageFees: 0n,
+        appealRounds: 1n,
+        rotations: [1n, 1n],
+      }),
+  },
+];
 
 const toWei = (s) => {
   const n = Number(s);
@@ -16,6 +41,7 @@ const toWei = (s) => {
 const gen = (wei) => String(Number(wei) / 1e18);
 const short = (a) => a.slice(0, 6) + "..." + a.slice(-4);
 const DECIDED = ["ACCEPTED", "REJECTED", "PARTIAL"];
+const errText = (e) => String((e && (e.shortMessage || e.message)) || e).slice(0, 220);
 
 export default function App() {
   const writer = useRef(null);
@@ -63,19 +89,6 @@ export default function App() {
     setMsg("Wallet connected.");
   }
 
-  // Time units stay inside the allowed 30-600 range. Only the execution budget grows.
-  async function estimateFees(mult) {
-    const est = await writer.current.estimateTransactionFees({
-      leaderTimeunitsAllocation: 100n,
-      validatorTimeunitsAllocation: 200n,
-      executionBudgetPerRound: 1000000n * mult,
-      totalMessageFees: 0n,
-      appealRounds: 1n,
-      rotations: [1n, 1n],
-    });
-    return { distribution: est.distribution, feeValue: est.feeValue };
-  }
-
   async function send(fn, args, opts = {}) {
     if (!writer.current) return setMsg("Connect your wallet first.");
     setBusy(true);
@@ -85,12 +98,14 @@ export default function App() {
         if (err) return setMsg(err);
       }
       let receipt = null;
-      let lastErr = null;
-      for (const mult of LEVELS) {
+      let used = "";
+      const tried = [];
+      for (const s of STRATEGIES) {
         try {
-          setMsg(mult === 1n ? "Estimating fees..." : "Budget too low, retrying with a larger one...");
-          const fees = await estimateFees(mult);
-          setMsg("Confirm in your wallet...");
+          setMsg("Estimating fees (mode " + s.name + ")...");
+          const est = await s.est(writer.current);
+          const fees = { distribution: est.distribution, feeValue: est.feeValue };
+          setMsg("Confirm in your wallet (fee deposit about " + gen(est.feeValue) + " GEN, mode " + s.name + ")...");
           const hash = await writer.current.writeContract({
             address: CONTRACT,
             functionName: fn,
@@ -102,24 +117,24 @@ export default function App() {
           receipt = await writer.current.waitForTransactionReceipt({
             hash, status: "ACCEPTED", retries: 120, interval: 5000,
           });
-          lastErr = null;
+          used = s.name;
           break;
         } catch (e) {
-          lastErr = e;
-          const t = String(e.shortMessage || e.message || "");
-          if (!t.includes("BudgetTooLow")) throw e;
+          const t = errText(e);
+          if (/reject|denied|cancel/i.test(t)) throw e;
+          tried.push("[" + s.name + "] " + t);
         }
       }
-      if (lastErr) throw lastErr;
-      const res = receipt && receipt.txExecutionResultName;
+      if (!receipt) throw new Error(tried.join("  ||  "));
+      const res = receipt.txExecutionResultName;
       if (typeof res === "string" && res.includes("ERROR")) {
         throw new Error("The contract rejected this action (" + res + ").");
       }
       const n = await loadCount();
       await load(fn === "create_agreement" ? n - 1 : id);
-      setMsg("Done.");
+      setMsg("Done (fee mode " + used + ").");
     } catch (e) {
-      setMsg("Error: " + (e.shortMessage || e.message));
+      setMsg("Error: " + errText(e));
     } finally {
       setBusy(false);
     }
