@@ -6,6 +6,7 @@ const CONTRACT =
   import.meta.env.VITE_CONTRACT_ADDRESS ||
   "0xB53BD557B2C35151301D3F0423c9E7FDBD311Ef0";
 const reader = createClient({ chain: studionet });
+const LEVELS = [1n, 4n, 16n];
 
 const toWei = (s) => {
   const n = Number(s);
@@ -62,11 +63,11 @@ export default function App() {
     setMsg("Wallet connected.");
   }
 
-  async function estimateFees() {
+  async function estimateFees(mult) {
     const est = await writer.current.estimateTransactionFees({
-      leaderTimeunitsAllocation: 100n,
-      validatorTimeunitsAllocation: 200n,
-      executionBudgetPerRound: 1000000n,
+      leaderTimeunitsAllocation: 100n * mult,
+      validatorTimeunitsAllocation: 200n * mult,
+      executionBudgetPerRound: 1000000n * mult,
       totalMessageFees: 0n,
       appealRounds: 1n,
       rotations: [1n, 1n],
@@ -82,20 +83,33 @@ export default function App() {
         const err = await opts.check();
         if (err) return setMsg(err);
       }
-      setMsg("Estimating fees...");
-      const fees = await estimateFees();
-      setMsg("Confirm in your wallet...");
-      const hash = await writer.current.writeContract({
-        address: CONTRACT,
-        functionName: fn,
-        args,
-        value: opts.value || 0n,
-        fees,
-      });
-      setMsg("Waiting for validators (can take a minute)...");
-      const receipt = await writer.current.waitForTransactionReceipt({
-        hash, status: "ACCEPTED", retries: 120, interval: 5000,
-      });
+      let receipt = null;
+      let lastErr = null;
+      for (const mult of LEVELS) {
+        try {
+          setMsg(mult === 1n ? "Estimating fees..." : "Budget too low, retrying with a larger one...");
+          const fees = await estimateFees(mult);
+          setMsg("Confirm in your wallet...");
+          const hash = await writer.current.writeContract({
+            address: CONTRACT,
+            functionName: fn,
+            args,
+            value: opts.value || 0n,
+            fees,
+          });
+          setMsg("Waiting for validators (can take a minute)...");
+          receipt = await writer.current.waitForTransactionReceipt({
+            hash, status: "ACCEPTED", retries: 120, interval: 5000,
+          });
+          lastErr = null;
+          break;
+        } catch (e) {
+          lastErr = e;
+          const t = String(e.shortMessage || e.message || "");
+          if (!t.includes("BudgetTooLow")) throw e;
+        }
+      }
+      if (lastErr) throw lastErr;
       const res = receipt && receipt.txExecutionResultName;
       if (typeof res === "string" && res.includes("ERROR")) {
         throw new Error("The contract rejected this action (" + res + ").");
