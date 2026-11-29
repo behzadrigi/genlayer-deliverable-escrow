@@ -6,7 +6,7 @@ const CONTRACT =
   import.meta.env.VITE_CONTRACT_ADDRESS ||
   "0xB53BD557B2C35151301D3F0423c9E7FDBD311Ef0";
 const reader = createClient({ chain: studionet });
-const LEVELS = [1n, 4n, 16n];
+const LEVELS = [1n, 4n, 16n, 64n];
 
 const toWei = (s) => {
   const n = Number(s);
@@ -63,10 +63,11 @@ export default function App() {
     setMsg("Wallet connected.");
   }
 
+  // Time units stay inside the allowed 30-600 range. Only the execution budget grows.
   async function estimateFees(mult) {
     const est = await writer.current.estimateTransactionFees({
-      leaderTimeunitsAllocation: 100n * mult,
-      validatorTimeunitsAllocation: 200n * mult,
+      leaderTimeunitsAllocation: 100n,
+      validatorTimeunitsAllocation: 200n,
       executionBudgetPerRound: 1000000n * mult,
       totalMessageFees: 0n,
       appealRounds: 1n,
