@@ -54,12 +54,24 @@ export default function App() {
   useEffect(() => { loadCount().catch(() => {}); }, []);
 
   async function connect() {
-    if (!window.ethereum) return setMsg("Install MetaMask first.");
+    if (!window.ethereum) return setMsg("Install a wallet first.");
     const [addr] = await window.ethereum.request({ method: "eth_requestAccounts" });
     writer.current = createClient({ chain: studionet, account: addr, provider: window.ethereum });
     try { await writer.current.connect("studionet"); } catch (e) {}
     setAccount(addr);
     setMsg("Wallet connected.");
+  }
+
+  async function estimateFees() {
+    const est = await writer.current.estimateTransactionFees({
+      leaderTimeunitsAllocation: 100n,
+      validatorTimeunitsAllocation: 200n,
+      executionBudgetPerRound: 1000000n,
+      totalMessageFees: 0n,
+      appealRounds: 1n,
+      rotations: [1n, 1n],
+    });
+    return { distribution: est.distribution, feeValue: est.feeValue };
   }
 
   async function send(fn, args, opts = {}) {
@@ -70,14 +82,24 @@ export default function App() {
         const err = await opts.check();
         if (err) return setMsg(err);
       }
+      setMsg("Estimating fees...");
+      const fees = await estimateFees();
       setMsg("Confirm in your wallet...");
       const hash = await writer.current.writeContract({
-        address: CONTRACT, functionName: fn, args, value: opts.value || 0n,
+        address: CONTRACT,
+        functionName: fn,
+        args,
+        value: opts.value || 0n,
+        fees,
       });
       setMsg("Waiting for validators (can take a minute)...");
-      await writer.current.waitForTransactionReceipt({
+      const receipt = await writer.current.waitForTransactionReceipt({
         hash, status: "ACCEPTED", retries: 120, interval: 5000,
       });
+      const res = receipt && receipt.txExecutionResultName;
+      if (typeof res === "string" && res.includes("ERROR")) {
+        throw new Error("The contract rejected this action (" + res + ").");
+      }
       const n = await loadCount();
       await load(fn === "create_agreement" ? n - 1 : id);
       setMsg("Done.");
